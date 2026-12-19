@@ -1,0 +1,234 @@
+name: SKYWIN Auto Win Feed
+
+# SINGLE FILE SETUP: Sirf is file ko repo mein `.github/workflows/autofeed.yml` path par daalo.
+
+on:
+  schedule:
+    - cron: "0 * * * *"      # har ghante chalega (raat 2-7 AM IST skip)
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Ignore Night Mode (test)"
+        type: boolean
+        default: true
+
+jobs:
+  post-win:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests pillow
+
+      - name: Post win card
+        env:
+          TG_BOT_TOKEN: "8510276508:AAEfzOKmiBQNRXnbZKVwvhr7NMioFsizRBY"
+          TG_CHAT_ID: "@playskywin"
+          GAME_URL: "https://skygo-sable.vercel.app/"
+          FORCE_RUN: ${{ github.event.inputs.force == 'true' && '1' || '0' }}
+        run: |
+          python - <<'PYEOF'
+          #!/usr/bin/env python3
+          import io
+          import json
+          import os
+          import sys
+          import html
+          import random
+          from datetime import datetime, timedelta, timezone
+
+          import requests
+          from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
+
+          # ---------------------------------------------------------------- CONFIG
+          TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "8510276508:AAEfzOKmiBQNRXnbZKVwvhr7NMioFsizRBY")
+          TG_CHAT_ID   = os.getenv("TG_CHAT_ID", "@playskywin")
+          GAME_URL     = os.getenv("GAME_URL", "https://skygo-sable.vercel.app/")
+          FORCE_RUN    = os.getenv("FORCE_RUN") == "1"
+
+          NIGHT_START_H, NIGHT_END_H = 2, 7   # 02:00 - 07:00 IST skip
+          IST = timezone(timedelta(hours=5, minutes=30))
+
+          NAMES = [
+              # India
+              "Rahul", "Priya", "Amit", "Neha", "Vikram", "Sneha", "Arjun", "Pooja", "Rohit", "Kavya",
+              # USA / UK
+              "Liam", "Emma", "Noah", "Olivia", "James", "Sophia", "Jack", "Charlotte", "Oliver", "Harry",
+              # Europe
+              "Elena", "Luca", "Marco", "Sofia", "Hans", "Klara", "Pierre", "Chloe", "Mateo", "Anna",
+              # Russia / East Europe
+              "Dmitri", "Natasha", "Ivan", "Olga", "Sergei", "Katya", "Alexei", "Irina",
+              # Middle East
+              "Ahmed", "Fatima", "Omar", "Layla", "Hassan", "Yusuf", "Zainab", "Khalid", "Aisha", "Tariq",
+          ]
+
+          GAMES = [
+              ("Aviator", "CRASH"), ("Mines", "ARCADE"), ("Chicken Road", "HOT"), ("Wingo", "LIVE"),
+              ("K3 Lotre", "LOTRE"), ("Plinko", "ORIGINAL"), ("Dragon Tiger", "CARDS"), ("Limbo", "CRASH"),
+          ]
+          BETS = [10, 20, 50, 100, 200, 500]
+
+          # ---------------------------------------------------------------- DATA
+          def is_night_mode() -> bool:
+              hour = datetime.now(IST).hour
+              return NIGHT_START_H <= hour < NIGHT_END_H
+
+          def make_win() -> dict:
+              game, tag = random.choice(GAMES)
+              bet = random.choice(BETS)
+              mult = round(1.8 + (18.5 - 1.8) * (random.random() ** 2), 2)
+              return {
+                  "game": game,
+                  "tag": tag,
+                  "player": f"{random.choice(NAMES)} ({random.randint(1000, 9999)})",
+                  "bet": bet,
+                  "mult": mult,
+                  "win": int(round(bet * mult)),
+              }
+
+          # ---------------------------------------------------------------- IMAGE
+          FONT_BOLD_PATHS = [
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+              "/system/fonts/Roboto-Bold.ttf",
+              "/system/fonts/Roboto-Medium.ttf",
+              "DejaVuSans-Bold.ttf",
+          ]
+
+          def load_font(paths, size):
+              for p in paths:
+                  try:
+                      return ImageFont.truetype(p, size)
+                  except Exception:
+                      continue
+              try:
+                  return ImageFont.load_default(size)
+              except Exception:
+                  return ImageFont.load_default()
+
+          def text_w(draw, text, font):
+              l, _, r, _ = draw.textbbox((0, 0), text, font=font)
+              return r - l
+
+          def centered(draw, y, text, font, fill, W=800):
+              draw.text(((W - text_w(draw, text, font)) / 2, y), text, font=font, fill=fill)
+
+          def build_card(w: dict) -> io.BytesIO:
+              W, H = 800, 460
+              top, bot = (11, 14, 24), (38, 24, 90)
+              img = Image.new("RGB", (W, H))
+              d = ImageDraw.Draw(img)
+              for y in range(H):
+                  t = y / (H - 1)
+                  d.line([(0, y), (W, y)], fill=tuple(int(top[i] + (bot[i] - top[i]) * t) for i in range(3)))
+
+              glow = Image.new("RGB", (W, H), (0, 0, 0))
+              ImageDraw.Draw(glow).rounded_rectangle((12, 12, W - 12, H - 12), 28, outline=(0, 243, 255), width=6)
+              glow = glow.filter(ImageFilter.GaussianBlur(8))
+              img = ImageChops.add(img, glow)
+              d = ImageDraw.Draw(img)
+              d.rounded_rectangle((12, 12, W - 12, H - 12), 28, outline="#00f3ff", width=3)
+
+              f_brand = load_font(FONT_BOLD_PATHS, 26)
+              f_badge = load_font(FONT_BOLD_PATHS, 18)
+              f_game  = load_font(FONT_BOLD_PATHS, 34)
+              f_tag   = load_font(FONT_BOLD_PATHS, 18)
+              f_win   = load_font(FONT_BOLD_PATHS, 78)
+              f_pill  = load_font(FONT_BOLD_PATHS, 24)
+              f_cta   = load_font(FONT_BOLD_PATHS, 22)
+
+              # header
+              d.text((42, 38), "SKYWIN • WIN FEED", font=f_brand, fill="#ffc83d")
+              bt = "DEMO WIN"
+              bw = text_w(d, bt, f_badge) + 28
+              d.rounded_rectangle((W - 42 - bw, 36, W - 42, 70), 17, fill="#e5243b")
+              d.text((W - 42 - bw + 14, 42), bt, font=f_badge, fill="white")
+
+              # game name + tag
+              gname = w["game"]
+              tag = f"[{w['tag']}]"
+              total = text_w(d, gname, f_game) + 16 + text_w(d, tag, f_tag)
+              x0 = (W - total) / 2
+              d.text((x0, 100), gname, font=f_game, fill="white")
+              d.text((x0 + text_w(d, gname, f_game) + 16, 112), tag, font=f_tag, fill="#00f3ff")
+
+              # glowing win amount
+              win_txt = f"+{w['win']:,} COINS"
+              wx = (W - text_w(d, win_txt, f_win)) / 2
+              layer = Image.new("RGB", (W, H), (0, 0, 0))
+              ImageDraw.Draw(layer).text((wx, 160), win_txt, font=f_win, fill=(0, 255, 120))
+              layer = layer.filter(ImageFilter.GaussianBlur(12))
+              img = ImageChops.add(img, layer)
+              d = ImageDraw.Draw(img)
+              d.text((wx, 160), win_txt, font=f_win, fill="#2bff88")
+
+              # pill
+              pill = f"{w['player']}  |  Bet {w['bet']}  |  {w['mult']}x"
+              pw = text_w(d, pill, f_pill) + 50
+              px = (W - pw) / 2
+              d.rounded_rectangle((px, 292, px + pw, 346), 27, fill=(20, 26, 52), outline="#00f3ff", width=2)
+              d.text((px + 25, 306), pill, font=f_pill, fill="white")
+
+              # CTA
+              short_url = GAME_URL.replace("https://", "").replace("http://", "").rstrip("/")
+              centered(d, 388, f"Play Free Now -> {short_url}", f_cta, "#ffc83d")
+
+              buf = io.BytesIO()
+              img.save(buf, format="PNG")
+              buf.seek(0)
+              return buf
+
+          # ---------------------------------------------------------------- TELEGRAM
+          def build_caption(w: dict) -> str:
+              e = html.escape
+              return (
+                  f"🏆 <b>{e(w['game'])}</b> [{e(w['tag'])}]\n"
+                  f"👤 Player: <b>{e(w['player'])}</b>\n"
+                  f"📈 Multiplier: <b>{w['mult']}x</b>\n"
+                  f"💰 Won: <b>{w['win']:,} SkyCoins</b>\n\n"
+                  f"🎮 Free virtual-coin game - try your luck!\n"
+                  f"<i>Demo feed. SkyCoins have no real-money value.</i>"
+              )
+
+          def post_to_telegram(w: dict) -> bool:
+              url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendPhoto"
+              keyboard = {"inline_keyboard": [[{"text": "🎮 Play Now", "url": GAME_URL}]]}
+              try:
+                  photo = build_card(w)
+                  resp = requests.post(
+                      url,
+                      data={
+                          "chat_id": TG_CHAT_ID,
+                          "caption": build_caption(w),
+                          "parse_mode": "HTML",
+                          "reply_markup": json.dumps(keyboard),
+                      },
+                      files={"photo": ("win.png", photo, "image/png")},
+                      timeout=20,
+                  )
+                  if resp.ok:
+                      print(f"[OK] Posted: {w['game']} | {w['player']} | {w['mult']}x | +{w['win']}")
+                      return True
+                  print(f"[FAIL] HTTP {resp.status_code}: {resp.text[:300]}")
+              except requests.RequestException as ex:
+                  print(f"[ERROR] Network issue: {ex}")
+              except Exception as ex:
+                  print(f"[ERROR] Unexpected: {ex}")
+              return False
+
+          # ---------------------------------------------------------------- MAIN
+          def main() -> int:
+              now = datetime.now(IST).strftime("%Y-%m-%d %H:%M IST")
+              if is_night_mode() and not FORCE_RUN:
+                  print(f"[SKIP] Night Mode (02:00-07:00 IST). Now: {now}")
+                  return 0
+              print(f"[RUN] {now}")
+              return 0 if post_to_telegram(make_win()) else 1
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          PYEOF
+          
