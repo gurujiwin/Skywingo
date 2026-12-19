@@ -1,10 +1,11 @@
 name: SKYWIN Auto Win Feed
 
-# SINGLE FILE SETUP: Sirf is file ko repo mein `.github/workflows/autofeed.yml` path par daalo.
+# SINGLE FILE SETUP: ye poori script is yml ke andar embedded hai.
+# Sirf is file ko repo mein `.github/workflows/autofeed.yml` path par daalo.
 
 on:
   schedule:
-    - cron: "0 * * * *"      # har ghante chalega (raat 2-7 AM IST skip)
+    - cron: "7,37 * * * *"  # har 30 min (:07 aur :37) + script ke andar random delay 0-15 min
   workflow_dispatch:
     inputs:
       force:
@@ -14,8 +15,11 @@ on:
 
 jobs:
   post-win:
+    concurrency:
+      group: skywin-feed
+      cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 25
     steps:
       - uses: actions/setup-python@v5
         with:
@@ -26,18 +30,30 @@ jobs:
 
       - name: Post win card
         env:
-          TG_BOT_TOKEN: "8510276508:AAEfzOKmiBQNRXnbZKVwvhr7NMioFsizRBY"
-          TG_CHAT_ID: "@playskywin"
-          GAME_URL: "https://skygo-sable.vercel.app/"
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GAME_URL: ${{ secrets.GAME_URL }}
           FORCE_RUN: ${{ github.event.inputs.force == 'true' && '1' || '0' }}
         run: |
           python - <<'PYEOF'
           #!/usr/bin/env python3
+          """
+          SKYWIN - Telegram Auto Win-Feed Bot (DEMO / virtual coins only)
+          Posts one stylish "win card" image + caption + inline Play Now button
+          to the Telegram channel. Meant to run once per invocation (cron / GitHub Actions).
+
+          Env vars:
+            TG_BOT_TOKEN  - bot token from @BotFather
+            TG_CHAT_ID    - e.g. @playskywin (bot must be channel admin)
+            GAME_URL      - game link
+            FORCE_RUN     - set "1" to ignore Night Mode (for testing)
+          """
           import io
           import json
           import os
           import sys
           import html
+          import time
           import random
           from datetime import datetime, timedelta, timezone
 
@@ -45,10 +61,14 @@ jobs:
           from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
 
           # ---------------------------------------------------------------- CONFIG
-          TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "8510276508:AAEfzOKmiBQNRXnbZKVwvhr7NMioFsizRBY")
-          TG_CHAT_ID   = os.getenv("TG_CHAT_ID", "@playskywin")
-          GAME_URL     = os.getenv("GAME_URL", "https://skygo-sable.vercel.app/")
-          FORCE_RUN    = os.getenv("FORCE_RUN") == "1"
+          # Termux testing ke liye fallback values (token yahan mat daalo agar repo public hai)
+          TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN") or "PASTE_BOT_TOKEN_HERE"
+          TG_CHAT_ID = os.getenv("TG_CHAT_ID") or "@playskywin"
+          GAME_URL = os.getenv("GAME_URL") or "https://skygo-sable.vercel.app/"
+          FORCE_RUN = os.getenv("FORCE_RUN") == "1"
+          # Random delay: workflow har 30 min par start hota hai, post us se 0..MAX_DELAY_MIN min baad.
+          # Isse gap hamesha 15-45 min rehta hai (kabhi 1 ghante se zyada nahi), time random lagta hai.
+          MAX_DELAY_MIN = int(os.getenv("MAX_DELAY_MIN") or 15)
 
           NIGHT_START_H, NIGHT_END_H = 2, 7   # 02:00 - 07:00 IST skip
           IST = timezone(timedelta(hours=5, minutes=30))
@@ -74,12 +94,16 @@ jobs:
 
           # ---------------------------------------------------------------- DATA
           def is_night_mode() -> bool:
+              """True if current IST hour is in [02:00, 07:00)."""
               hour = datetime.now(IST).hour
               return NIGHT_START_H <= hour < NIGHT_END_H
 
+
           def make_win() -> dict:
+              """Generate one random win with consistent math."""
               game, tag = random.choice(GAMES)
               bet = random.choice(BETS)
+              # skew towards lower multipliers so big ones are rarer (more natural)
               mult = round(1.8 + (18.5 - 1.8) * (random.random() ** 2), 2)
               return {
                   "game": game,
@@ -92,11 +116,17 @@ jobs:
 
           # ---------------------------------------------------------------- IMAGE
           FONT_BOLD_PATHS = [
-              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-              "/system/fonts/Roboto-Bold.ttf",
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",  # GitHub Actions / Linux
+              "/system/fonts/Roboto-Bold.ttf",                         # Android / Termux
               "/system/fonts/Roboto-Medium.ttf",
               "DejaVuSans-Bold.ttf",
           ]
+          FONT_REG_PATHS = [
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+              "/system/fonts/Roboto-Regular.ttf",
+              "DejaVuSans.ttf",
+          ]
+
 
           def load_font(paths, size):
               for p in paths:
@@ -105,19 +135,23 @@ jobs:
                   except Exception:
                       continue
               try:
-                  return ImageFont.load_default(size)
+                  return ImageFont.load_default(size)  # Pillow >= 10.1
               except Exception:
                   return ImageFont.load_default()
+
 
           def text_w(draw, text, font):
               l, _, r, _ = draw.textbbox((0, 0), text, font=font)
               return r - l
 
+
           def centered(draw, y, text, font, fill, W=800):
               draw.text(((W - text_w(draw, text, font)) / 2, y), text, font=font, fill=fill)
 
+
           def build_card(w: dict) -> io.BytesIO:
               W, H = 800, 460
+              # --- gradient background: #0b0e18 -> deep indigo
               top, bot = (11, 14, 24), (38, 24, 90)
               img = Image.new("RGB", (W, H))
               d = ImageDraw.Draw(img)
@@ -125,6 +159,7 @@ jobs:
                   t = y / (H - 1)
                   d.line([(0, y), (W, y)], fill=tuple(int(top[i] + (bot[i] - top[i]) * t) for i in range(3)))
 
+              # --- neon cyan border (with soft glow)
               glow = Image.new("RGB", (W, H), (0, 0, 0))
               ImageDraw.Draw(glow).rounded_rectangle((12, 12, W - 12, H - 12), 28, outline=(0, 243, 255), width=6)
               glow = glow.filter(ImageFilter.GaussianBlur(8))
@@ -134,20 +169,20 @@ jobs:
 
               f_brand = load_font(FONT_BOLD_PATHS, 26)
               f_badge = load_font(FONT_BOLD_PATHS, 18)
-              f_game  = load_font(FONT_BOLD_PATHS, 34)
-              f_tag   = load_font(FONT_BOLD_PATHS, 18)
-              f_win   = load_font(FONT_BOLD_PATHS, 78)
-              f_pill  = load_font(FONT_BOLD_PATHS, 24)
-              f_cta   = load_font(FONT_BOLD_PATHS, 22)
+              f_game = load_font(FONT_BOLD_PATHS, 34)
+              f_tag = load_font(FONT_BOLD_PATHS, 18)
+              f_win = load_font(FONT_BOLD_PATHS, 78)
+              f_pill = load_font(FONT_BOLD_PATHS, 24)
+              f_cta = load_font(FONT_BOLD_PATHS, 22)
 
-              # header
+              # --- header
               d.text((42, 38), "SKYWIN • WIN FEED", font=f_brand, fill="#ffc83d")
               bt = "DEMO WIN"
               bw = text_w(d, bt, f_badge) + 28
               d.rounded_rectangle((W - 42 - bw, 36, W - 42, 70), 17, fill="#e5243b")
               d.text((W - 42 - bw + 14, 42), bt, font=f_badge, fill="white")
 
-              # game name + tag
+              # --- game name + category tag
               gname = w["game"]
               tag = f"[{w['tag']}]"
               total = text_w(d, gname, f_game) + 16 + text_w(d, tag, f_tag)
@@ -155,7 +190,7 @@ jobs:
               d.text((x0, 100), gname, font=f_game, fill="white")
               d.text((x0 + text_w(d, gname, f_game) + 16, 112), tag, font=f_tag, fill="#00f3ff")
 
-              # glowing win amount
+              # --- glowing win amount
               win_txt = f"+{w['win']:,} COINS"
               wx = (W - text_w(d, win_txt, f_win)) / 2
               layer = Image.new("RGB", (W, H), (0, 0, 0))
@@ -165,16 +200,15 @@ jobs:
               d = ImageDraw.Draw(img)
               d.text((wx, 160), win_txt, font=f_win, fill="#2bff88")
 
-              # pill
+              # --- pill: Player | Bet | Multiplier
               pill = f"{w['player']}  |  Bet {w['bet']}  |  {w['mult']}x"
               pw = text_w(d, pill, f_pill) + 50
               px = (W - pw) / 2
               d.rounded_rectangle((px, 292, px + pw, 346), 27, fill=(20, 26, 52), outline="#00f3ff", width=2)
               d.text((px + 25, 306), pill, font=f_pill, fill="white")
 
-              # CTA
-              short_url = GAME_URL.replace("https://", "").replace("http://", "").rstrip("/")
-              centered(d, 388, f"Play Free Now -> {short_url}", f_cta, "#ffc83d")
+              # --- CTA
+              centered(d, 388, "Play Free Now -> skygo-sable.vercel.app", f_cta, "#ffc83d")
 
               buf = io.BytesIO()
               img.save(buf, format="PNG")
@@ -192,6 +226,7 @@ jobs:
                   f"🎮 Free virtual-coin game - try your luck!\n"
                   f"<i>Demo feed. SkyCoins have no real-money value.</i>"
               )
+
 
           def post_to_telegram(w: dict) -> bool:
               url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendPhoto"
@@ -215,18 +250,29 @@ jobs:
                   print(f"[FAIL] HTTP {resp.status_code}: {resp.text[:300]}")
               except requests.RequestException as ex:
                   print(f"[ERROR] Network issue: {ex}")
-              except Exception as ex:
+              except Exception as ex:  # image/other errors
                   print(f"[ERROR] Unexpected: {ex}")
               return False
 
           # ---------------------------------------------------------------- MAIN
           def main() -> int:
+              if TG_BOT_TOKEN.startswith("PASTE_"):
+                  print("[ERROR] TG_BOT_TOKEN set nahi hai.")
+                  return 1
               now = datetime.now(IST).strftime("%Y-%m-%d %H:%M IST")
               if is_night_mode() and not FORCE_RUN:
                   print(f"[SKIP] Night Mode (02:00-07:00 IST). Now: {now}")
                   return 0
-              print(f"[RUN] {now}")
+              if not FORCE_RUN:
+                  delay = random.randint(0, MAX_DELAY_MIN * 60)
+                  print(f"[WAIT] Random delay {delay // 60}m {delay % 60}s before posting...")
+                  time.sleep(delay)
+                  if is_night_mode():  # delay ke baad bhi night mode check
+                      print("[SKIP] Night Mode started during wait.")
+                      return 0
+              print(f"[RUN] {datetime.now(IST).strftime('%Y-%m-%d %H:%M IST')}")
               return 0 if post_to_telegram(make_win()) else 1
+
 
           if __name__ == "__main__":
               sys.exit(main())
